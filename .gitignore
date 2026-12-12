@@ -1,0 +1,23 @@
+# Gradle & Android build artifacts
+.gradle/
+build/
+app/build/
+*/build/
+local.properties
+*.iml
+.idea/
+
+# Native & APK intermediates
+*.o
+*.apk
+*.aab
+*.idsig
+*.keystore
+*.jks
+*-release.properties
+!debug.keystore
+
+# Packaged prebuilt outputs generated from native/build.sh can stay ignored or tracked as needed
+*.log
+*.tmp
+.DS_Store

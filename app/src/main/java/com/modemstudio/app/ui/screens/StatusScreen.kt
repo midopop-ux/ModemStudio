@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.SimCard
@@ -41,6 +42,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.modemstudio.app.domain.ProfileFormatter
+import com.modemstudio.app.domain.model.AutoApplyOutcome
+import com.modemstudio.app.domain.model.AutoApplyRecord
+import com.modemstudio.app.domain.model.AutoApplyTarget
 import com.modemstudio.app.domain.model.EnrichedProfile
 import com.modemstudio.app.domain.model.SimSlotSnapshot
 import com.modemstudio.app.domain.model.SmartHint
@@ -59,7 +63,8 @@ fun StatusScreen(
     onHintAction: (SmartHint) -> Unit,
     onInspectProfile: (EnrichedProfile) -> Unit,
     onSwitchSlot: (Int) -> Unit,
-    onRestoreOriginal: (Int) -> Unit
+    onRestoreOriginal: (Int) -> Unit,
+    onClearAutoApply: (Int) -> Unit
 ) {
     if (state.isLoading && state.snapshots.isEmpty()) {
         Column(
@@ -80,7 +85,7 @@ fun StatusScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        if (state.isAnalyzingMbns) {
+        if (state.isAnalyzingMbns || state.isAutoApplying) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
 
@@ -103,7 +108,11 @@ fun StatusScreen(
 
             items(state.snapshots, key = { it.slot }) { snap ->
                 if (!snap.hasActiveSim) {
-                    DisabledSimCard(slot = snap.slot)
+                    DisabledSimCard(
+                        slot = snap.slot,
+                        autoTarget = state.autoApplyTargets[snap.slot],
+                        onClearAutoApply = { onClearAutoApply(snap.slot) }
+                    )
                 } else {
                     val matchedProfile = snap.activeConfig?.active?.let { act ->
                         state.profiles.firstOrNull { it.summary.id == act.id }
@@ -116,10 +125,13 @@ fun StatusScreen(
                         activeProfile = matchedProfile,
                         isAnalyzing = state.isAnalyzingMbns,
                         warnings = slotHints,
+                        autoTarget = state.autoApplyTargets[snap.slot],
+                        lastAutoRecord = state.lastAutoApplyRecords[snap.slot],
                         onHintAction = onHintAction,
                         onInspect = { matchedProfile?.let(onInspectProfile) },
                         onSwitch = { onSwitchSlot(snap.slot) },
-                        onRestoreOriginal = { onRestoreOriginal(snap.slot) }
+                        onRestoreOriginal = { onRestoreOriginal(snap.slot) },
+                        onClearAutoApply = { onClearAutoApply(snap.slot) }
                     )
                 }
             }
@@ -128,39 +140,55 @@ fun StatusScreen(
 }
 
 @Composable
-private fun DisabledSimCard(slot: Int) {
+private fun DisabledSimCard(
+    slot: Int,
+    autoTarget: AutoApplyTarget? = null,
+    onClearAutoApply: () -> Unit = {}
+) {
     CleanCard {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                shape = CircleShape,
-                modifier = Modifier.size(34.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.SimCard,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    shape = CircleShape,
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.SimCard,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                Column {
+                    Text(
+                        text = "SIM ${slot + 1}",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Disabled or No SIM",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
-            Column {
-                Text(
-                    text = "SIM ${slot + 1}",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = "Disabled or No SIM",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+            if (autoTarget != null) {
+                AutoBootBanner(
+                    autoTarget = autoTarget,
+                    lastAutoRecord = null,
+                    onClearAutoApply = onClearAutoApply
                 )
             }
         }
@@ -173,10 +201,13 @@ private fun SimStatusCard(
     activeProfile: EnrichedProfile?,
     isAnalyzing: Boolean,
     warnings: List<SmartHint>,
+    autoTarget: AutoApplyTarget?,
+    lastAutoRecord: AutoApplyRecord?,
     onHintAction: (SmartHint) -> Unit,
     onInspect: () -> Unit,
     onSwitch: () -> Unit,
-    onRestoreOriginal: () -> Unit
+    onRestoreOriginal: () -> Unit,
+    onClearAutoApply: () -> Unit
 ) {
     val sem = modemColors
     val active = snapshot.activeConfig?.active
@@ -297,6 +328,14 @@ private fun SimStatusCard(
                 else -> Color.Unspecified
             }
 
+            if (autoTarget != null) {
+                AutoBootBanner(
+                    autoTarget = autoTarget,
+                    lastAutoRecord = lastAutoRecord,
+                    onClearAutoApply = onClearAutoApply
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -376,6 +415,14 @@ private fun SimStatusCard(
                 }
             }
 
+            if (autoTarget != null) {
+                AutoBootBanner(
+                    autoTarget = autoTarget,
+                    lastAutoRecord = lastAutoRecord,
+                    onClearAutoApply = onClearAutoApply
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -413,6 +460,72 @@ private fun SimStatusCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AutoBootBanner(
+    autoTarget: AutoApplyTarget,
+    lastAutoRecord: AutoApplyRecord?,
+    onClearAutoApply: () -> Unit
+) {
+    val sem = modemColors
+    val matchingRecord = lastAutoRecord?.takeIf { it.targetId == autoTarget.id }
+    val isFailed = matchingRecord?.outcome == AutoApplyOutcome.FAILED
+    val subtitle = when (matchingRecord?.outcome) {
+        AutoApplyOutcome.FAILED -> matchingRecord.message
+        AutoApplyOutcome.APPLIED -> "Applied after last reboot"
+        else -> null
+    }
+    Surface(
+        color = if (isFailed) sem.warningSoft else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Autorenew,
+                    contentDescription = null,
+                    tint = if (isFailed) sem.warning else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Column {
+                    Text(
+                        text = "Auto on boot: ${autoTarget.displayTitle}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isFailed) sem.warning else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+            TextButton(
+                onClick = onClearAutoApply,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+            ) {
+                Text("Clear", style = MaterialTheme.typography.labelMedium)
             }
         }
     }

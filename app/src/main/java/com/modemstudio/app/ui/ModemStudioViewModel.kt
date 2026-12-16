@@ -3,16 +3,21 @@ package com.modemstudio.app.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.modemstudio.app.data.auto.AutoApplyCoordinator
 import com.modemstudio.app.data.backup.BackupStore
 import com.modemstudio.app.data.diagnostics.ImsOverlay
 import com.modemstudio.app.data.diagnostics.LiveDiagnostics
 import com.modemstudio.app.data.mcfg.MbnLocator
+import com.modemstudio.app.data.prefs.ProfilePrefsStore
 import com.modemstudio.app.data.qmi.QmiEngine
 import com.modemstudio.app.data.qmi.QmiGateway
 import com.modemstudio.app.data.qmi.QmiResult
 import com.modemstudio.app.data.root.RootShell
 import com.modemstudio.app.domain.AdvisorEngine
 import com.modemstudio.app.domain.ProfileFilterEngine
+import com.modemstudio.app.domain.model.AutoApplyOutcome
+import com.modemstudio.app.domain.model.AutoApplyRecord
+import com.modemstudio.app.domain.model.AutoApplyTarget
 import com.modemstudio.app.domain.model.CallCodecRecord
 import com.modemstudio.app.domain.model.EnrichedProfile
 import com.modemstudio.app.domain.model.HardwareBandCapabilities
@@ -89,7 +94,11 @@ data class ModemStudioUiState(
     val inspectedProfile: EnrichedProfile? = null,
     val pendingSwitch: PendingSwitchRequest? = null,
     val showSafetyDialog: Boolean = false,
-    val snackbarMessage: String? = null
+    val snackbarMessage: String? = null,
+    val pinnedProfileIds: Set<String> = emptySet(),
+    val autoApplyTargets: Map<Int, AutoApplyTarget> = emptyMap(),
+    val lastAutoApplyRecords: Map<Int, AutoApplyRecord> = emptyMap(),
+    val isAutoApplying: Boolean = false
 )
 
 private data class FilterKey(
@@ -97,7 +106,8 @@ private data class FilterKey(
     val filter: ProfileFilter,
     val countryIso: String?,
     val operatorName: String?,
-    val activeIds: Set<String>
+    val activeIds: Set<String>,
+    val pinnedIds: Set<String>
 )
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
@@ -105,8 +115,15 @@ class ModemStudioViewModel(application: Application) : AndroidViewModel(applicat
 
     private val qmi: QmiGateway = QmiEngine(application)
     private val backupStore = BackupStore(application)
+    private val profilePrefs = ProfilePrefsStore(application)
 
-    private val _uiState = MutableStateFlow(ModemStudioUiState())
+    private val _uiState = MutableStateFlow(
+        ModemStudioUiState(
+            pinnedProfileIds = profilePrefs.getPinnedIds(),
+            autoApplyTargets = profilePrefs.getAllAutoTargets(),
+            lastAutoApplyRecords = profilePrefs.getAllLastAutoRecords()
+        )
+    )
     val uiState: StateFlow<ModemStudioUiState> = _uiState.asStateFlow()
 
     val filteredProfiles: StateFlow<List<EnrichedProfile>> = combine(
@@ -119,7 +136,8 @@ class ModemStudioViewModel(application: Application) : AndroidViewModel(applicat
                 filter = st.activeFilter,
                 countryIso = targetSnap?.liveNetwork?.countryIso,
                 operatorName = targetSnap?.liveNetwork?.operatorName,
-                activeIds = activeIds
+                activeIds = activeIds,
+                pinnedIds = st.pinnedProfileIds
             )
         }.distinctUntilChanged(),
         _uiState.map { it.searchQuery }.distinctUntilChanged().debounce { q ->
@@ -137,7 +155,8 @@ class ModemStudioViewModel(application: Application) : AndroidViewModel(applicat
                     filter = key.filter,
                     countryIso = key.countryIso,
                     operatorName = key.operatorName,
-                    activeProfileIds = key.activeIds
+                    activeProfileIds = key.activeIds,
+                    pinnedProfileIds = key.pinnedIds
                 )
             }
         }
@@ -159,9 +178,35 @@ class ModemStudioViewModel(application: Application) : AndroidViewModel(applicat
     private var refreshJob: Job? = null
     private var mbnScanJob: Job? = null
     private var auxDiagJob: Job? = null
+    private var autoApplyJob: Job? = null
     private val liveTickBusy = AtomicBoolean(false)
 
     init {
+        viewModelScope.launch {
+            var wasRunning = false
+            AutoApplyCoordinator.isRunning.collect { running ->
+                _uiState.update { it.copy(isAutoApplying = running) }
+                if (wasRunning && !running) {
+                    val updatedRecords = profilePrefs.getAllLastAutoRecords()
+                    _uiState.update { it.copy(lastAutoApplyRecords = updatedRecords) }
+                    val st = _uiState.value
+                    val probe = st.probe
+                    if (st.hasRoot && probe != null && !st.isSwitching) {
+                        val refreshed = fetchFastBundle(includeProfileList = false, includeHwBands = false)
+                        applyStateFromData(
+                            probe = probe,
+                            activeConfigs = refreshed.activeConfigs,
+                            nasList = refreshed.nasList,
+                            liveList = LiveDiagnostics.mergeImsOverlay(refreshed.liveList, lastImsOverlay),
+                            recentCalls = _uiState.value.recentCalls,
+                            hwBands = cachedHwBands,
+                            isRefreshing = false
+                        )
+                    }
+                }
+                wasRunning = running
+            }
+        }
         refreshAll(rescanMbns = false)
     }
 
@@ -276,6 +321,11 @@ class ModemStudioViewModel(application: Application) : AndroidViewModel(applicat
             )
 
             startBackgroundImsAndCodecs()
+            startAutoApplyFallbackIfNeeded(
+                probe = probe,
+                activeConfigs = bundle.activeConfigs,
+                liveList = bundle.liveList
+            )
         }
     }
 
@@ -308,14 +358,14 @@ class ModemStudioViewModel(application: Application) : AndroidViewModel(applicat
     fun runLiveTick() {
         val cur = _uiState.value
         val probe = cur.probe ?: return
-        if (!cur.hasRoot || !probe.pdcAvailable || !cur.autoRefreshEnabled || cur.isSwitching) return
+        if (!cur.hasRoot || !probe.pdcAvailable || !cur.autoRefreshEnabled || cur.isSwitching || cur.isAutoApplying || AutoApplyCoordinator.isRunning.value) return
         if (!liveTickBusy.compareAndSet(false, true)) return
 
         viewModelScope.launch {
             try {
                 val bundle = fetchFastBundle(includeProfileList = false, includeHwBands = false)
                 val latest = _uiState.value
-                if (!latest.autoRefreshEnabled || latest.isSwitching) return@launch
+                if (!latest.autoRefreshEnabled || latest.isSwitching || latest.isAutoApplying || AutoApplyCoordinator.isRunning.value) return@launch
                 applyStateFromData(
                     probe = probe,
                     activeConfigs = bundle.activeConfigs,
@@ -360,6 +410,55 @@ class ModemStudioViewModel(application: Application) : AndroidViewModel(applicat
 
     fun setFilter(filter: ProfileFilter) {
         _uiState.update { it.copy(activeFilter = filter) }
+    }
+
+    fun togglePin(profile: EnrichedProfile) {
+        val nowPinned = profilePrefs.togglePin(profile.summary.id)
+        val updatedPins = profilePrefs.getPinnedIds()
+        val label = profile.formatted.title
+        _uiState.update {
+            it.copy(
+                pinnedProfileIds = updatedPins,
+                snackbarMessage = if (nowPinned) "Pinned '$label'" else "Unpinned '$label'"
+            )
+        }
+    }
+
+    fun toggleAutoApply(slot: Int, profile: EnrichedProfile) {
+        if (slot !in 0..1) return
+        val existing = profilePrefs.getAutoTarget(slot)
+        if (existing?.id == profile.summary.id) {
+            clearAutoApply(slot)
+            return
+        }
+        val target = AutoApplyTarget(
+            sub = slot,
+            id = profile.summary.id,
+            description = profile.summary.description,
+            displayTitle = profile.formatted.title,
+            versionHex = profile.summary.versionHex
+        )
+        val curBoot = profilePrefs.readBootCount().takeIf { it > 0 }
+        profilePrefs.setAutoTarget(target, currentBootCount = curBoot)
+        _uiState.update {
+            it.copy(
+                autoApplyTargets = profilePrefs.getAllAutoTargets(),
+                lastAutoApplyRecords = profilePrefs.getAllLastAutoRecords(),
+                snackbarMessage = "Auto SIM ${slot + 1}: '${target.displayTitle}' on reboot (enable Autostart in settings)"
+            )
+        }
+    }
+
+    fun clearAutoApply(slot: Int) {
+        if (slot !in 0..1) return
+        profilePrefs.clearAutoTarget(slot)
+        _uiState.update {
+            it.copy(
+                autoApplyTargets = profilePrefs.getAllAutoTargets(),
+                lastAutoApplyRecords = profilePrefs.getAllLastAutoRecords(),
+                snackbarMessage = "Cleared Auto SIM ${slot + 1}"
+            )
+        }
     }
 
     fun applyHint(hint: SmartHint) {
@@ -431,6 +530,10 @@ class ModemStudioViewModel(application: Application) : AndroidViewModel(applicat
     fun confirmSwitch() {
         val req = _uiState.value.pendingSwitch ?: return
         if (_uiState.value.isSwitching) return
+        if (AutoApplyCoordinator.isRunning.value) {
+            _uiState.update { it.copy(snackbarMessage = "Auto-apply in progress, please wait") }
+            return
+        }
 
         viewModelScope.launch {
             _uiState.update { it.copy(isSwitching = true) }
@@ -601,6 +704,50 @@ class ModemStudioViewModel(application: Application) : AndroidViewModel(applicat
                 inspectedProfile = updatedInspected,
                 diffProfileBId = defaultB
             )
+        }
+    }
+
+    private fun startAutoApplyFallbackIfNeeded(
+        probe: ProbeResult,
+        activeConfigs: List<SimActiveConfig>,
+        liveList: List<SimLiveNetworkInfo>
+    ) {
+        if (cachedRawProfiles.isEmpty() || profilePrefs.getAllAutoTargets().isEmpty()) return
+        if (autoApplyJob?.isActive == true) return
+        autoApplyJob = viewModelScope.launch {
+            val records = AutoApplyCoordinator.runIfNeeded(
+                context = getApplication(),
+                trigger = AutoApplyCoordinator.Trigger.APP_LAUNCH,
+                qmi = qmi,
+                preloadedProfiles = cachedRawProfiles,
+                preloadedActive = activeConfigs,
+                preloadedLive = liveList
+            )
+            val updatedRecords = profilePrefs.getAllLastAutoRecords()
+            _uiState.update { it.copy(lastAutoApplyRecords = updatedRecords) }
+
+            val applied = records.filter { it.outcome == AutoApplyOutcome.APPLIED }
+            val failed = records.filter { it.outcome == AutoApplyOutcome.FAILED }
+
+            if (applied.isNotEmpty()) {
+                val refreshed = fetchFastBundle(includeProfileList = false, includeHwBands = false)
+                applyStateFromData(
+                    probe = probe,
+                    activeConfigs = refreshed.activeConfigs,
+                    nasList = refreshed.nasList,
+                    liveList = LiveDiagnostics.mergeImsOverlay(refreshed.liveList, lastImsOverlay),
+                    recentCalls = _uiState.value.recentCalls,
+                    hwBands = cachedHwBands,
+                    isRefreshing = false
+                )
+                val summary = applied.joinToString(", ") { "SIM ${it.sub + 1}: ${it.targetTitle}" }
+                _uiState.update { it.copy(snackbarMessage = "Auto-applied $summary") }
+            } else if (failed.isNotEmpty()) {
+                val firstErr = failed.first()
+                _uiState.update {
+                    it.copy(snackbarMessage = "Auto SIM ${firstErr.sub + 1} failed: ${firstErr.message}")
+                }
+            }
         }
     }
 

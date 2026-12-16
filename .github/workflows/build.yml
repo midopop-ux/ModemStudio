@@ -66,13 +66,15 @@ jobs:
       - name: Build APK
         run: |
           VARIANT="${{ inputs.build_type || 'release' }}"
+          VER=$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)
+          echo "VERSION_NAME=${VER}" >> "$GITHUB_ENV"
           mkdir -p output_apks
           if [ "$VARIANT" = "debug" ]; then
             gradle assembleDebug --stacktrace
-            cp app/build/outputs/apk/debug/app-debug.apk output_apks/ModemStudio-v1.2.0-debug.apk
+            cp app/build/outputs/apk/debug/app-debug.apk "output_apks/ModemStudio-v${VER}-debug.apk"
           else
             gradle assembleRelease --stacktrace
-            cp app/build/outputs/apk/release/app-release.apk output_apks/ModemStudio-v1.2.0-release.apk
+            cp app/build/outputs/apk/release/app-release.apk "output_apks/ModemStudio-v${VER}-release.apk"
           fi
           ls -lh output_apks/
 
@@ -86,5 +88,5 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ModemStudio-v1.2.0-${{ inputs.build_type || 'release' }}
+          name: ModemStudio-v${{ env.VERSION_NAME }}-${{ inputs.build_type || 'release' }}
           path: output_apks/*.apk

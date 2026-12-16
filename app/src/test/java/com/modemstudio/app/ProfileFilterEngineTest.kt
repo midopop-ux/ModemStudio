@@ -125,6 +125,45 @@ class ProfileFilterEngineTest {
         )
     }
 
+    @Test
+    fun pinnedProfilesSortAfterActiveAndRespectActiveFiltersAndQuery() {
+        val active = profile("act", "EG_Commercial", relPath = "AF/Vodafone/Commercial/EG")
+        val pinned = profile("pin", "SAfrica-VoLTE-Vodafone", relPath = "EU/Vodafone/VoLTE/SAfrica", has5gPolicy = true)
+        val alphaFirst = profile("aaa", "A_First_Vodafone", relPath = "EU/Vodafone/Commercial/DE", has5gPolicy = false)
+
+        val allSorted = ProfileFilterEngine.filterAndSort(
+            profiles = listOf(alphaFirst, pinned, active),
+            query = "",
+            filter = ProfileFilter.ALL,
+            targetLive = null,
+            activeProfileIds = setOf("act"),
+            pinnedProfileIds = setOf("pin")
+        ).map { it.summary.id }
+        assertEquals(listOf("act", "pin", "aaa"), allSorted)
+
+        // When filtering by 5G, non-matching profiles are excluded; matching pinned profile stays visible
+        val filtered5g = ProfileFilterEngine.filterAndSort(
+            profiles = listOf(alphaFirst, pinned, active),
+            query = "",
+            filter = ProfileFilter.FIVE_G,
+            targetLive = null,
+            activeProfileIds = setOf("act"),
+            pinnedProfileIds = setOf("pin", "aaa")
+        ).map { it.summary.id }
+        assertEquals(listOf("pin"), filtered5g)
+
+        // When searching, pinned profile that does not match query is filtered out
+        val searchOut = ProfileFilterEngine.filterAndSort(
+            profiles = listOf(alphaFirst, pinned, active),
+            query = "germany",
+            filter = ProfileFilter.ALL,
+            targetLive = null,
+            activeProfileIds = setOf("act"),
+            pinnedProfileIds = setOf("pin")
+        ).map { it.summary.id }
+        assertEquals(listOf("aaa"), searchOut)
+    }
+
     private fun profile(
         id: String,
         desc: String,

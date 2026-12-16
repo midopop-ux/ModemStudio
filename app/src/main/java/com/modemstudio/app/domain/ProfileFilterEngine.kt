@@ -33,7 +33,8 @@ object ProfileFilterEngine {
         query: String,
         filter: ProfileFilter,
         targetLive: SimLiveNetworkInfo?,
-        activeProfileIds: Set<String>
+        activeProfileIds: Set<String>,
+        pinnedProfileIds: Set<String> = emptySet()
     ): List<EnrichedProfile> {
         return filterAndSort(
             profiles = profiles,
@@ -41,7 +42,8 @@ object ProfileFilterEngine {
             filter = filter,
             countryIso = targetLive?.countryIso,
             operatorName = targetLive?.operatorName,
-            activeProfileIds = activeProfileIds
+            activeProfileIds = activeProfileIds,
+            pinnedProfileIds = pinnedProfileIds
         )
     }
 
@@ -51,7 +53,8 @@ object ProfileFilterEngine {
         filter: ProfileFilter,
         countryIso: String?,
         operatorName: String?,
-        activeProfileIds: Set<String>
+        activeProfileIds: Set<String>,
+        pinnedProfileIds: Set<String> = emptySet()
     ): List<EnrichedProfile> {
         val normalizedQuery = query.trim().lowercase()
         val countryAliases = resolveCountryAliases(countryIso)
@@ -64,6 +67,7 @@ object ProfileFilterEngine {
 
         return filtered.sortedWith(
             compareBy<EnrichedProfile> { if (it.summary.id in activeProfileIds) 0 else 1 }
+                .thenBy { if (it.summary.id in pinnedProfileIds) 0 else 1 }
                 .thenBy { if (it.analysis != null) 0 else 1 }
                 .thenByDescending { relevanceBoost(it, filter, countryAliases, carrierTokens) }
                 .thenBy { it.titleLower }

@@ -267,6 +267,31 @@ data class OriginalBackup(
     val savedAtEpochMs: Long
 )
 
+data class AutoApplyTarget(
+    val sub: Int,
+    val id: String,
+    val description: String,
+    val displayTitle: String,
+    val versionHex: String
+)
+
+enum class AutoApplyOutcome {
+    APPLIED,
+    ALREADY_ACTIVE,
+    SKIPPED,
+    FAILED
+}
+
+data class AutoApplyRecord(
+    val sub: Int,
+    val targetId: String,
+    val targetTitle: String,
+    val bootCount: Int,
+    val outcome: AutoApplyOutcome,
+    val message: String,
+    val timestampMs: Long
+)
+
 data class SimSlotSnapshot(
     val slot: Int,
     val activeConfig: SimActiveConfig?,

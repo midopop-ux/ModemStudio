@@ -179,7 +179,8 @@ fun ModemStudioApp(
                             vm.setTargetSlot(slot)
                             vm.selectTab(StudioTab.PROFILES)
                         },
-                        onRestoreOriginal = vm::requestRestoreOriginal
+                        onRestoreOriginal = vm::requestRestoreOriginal,
+                        onClearAutoApply = vm::clearAutoApply
                     )
 
                     StudioTab.PROFILES -> ProfilesScreen(
@@ -189,7 +190,9 @@ fun ModemStudioApp(
                         onQueryChange = vm::setSearchQuery,
                         onFilterChange = vm::setFilter,
                         onInspect = vm::inspectProfile,
-                        onQuickCompare = vm::openCompareWith
+                        onQuickCompare = vm::openCompareWith,
+                        onTogglePin = vm::togglePin,
+                        onToggleAutoApply = vm::toggleAutoApply
                     )
 
                     StudioTab.DIFF -> DiffScreen(
